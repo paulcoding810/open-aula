@@ -142,7 +142,7 @@ Reverse-engineered from `OemDrv.exe` in `AULA F75 driver.exe`, decompiled to `wo
 - The 2.4 GHz dongle `3554:FA09` goes through a separate delegate class and isn't supported.
 - Packet: `06 cmd sub 00 total idx sizeLo sizeHi` + up to 512 data bytes.
 - Writes are split into 512-byte chunks (`total` chunks, `idx` 0..total-1).
-- Reads send the same header with `cmd | 0x80`, then GetFeature returns the data at byte 8. There's a ~20 ms pause before each packet.
+- Reads send the same header with `cmd | 0x80`, then GetFeature returns the data at byte 8. In Chrome (macOS), `receiveFeatureReport(6)` includes the report-ID byte at the front (`06 84 00 …`), so strip it first. This was confirmed on a real F75, whose LED block came back with `5A A5` at offset 126 as expected. There's a ~20 ms pause before each packet.
 
 ## Commands (vtable of `CDevG5KB`)
 | Write | Read | Data |

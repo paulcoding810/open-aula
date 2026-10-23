@@ -1,4 +1,4 @@
-import { sleep, hex, findReport, matchesId, toU8, Unsupported } from '../common.js';
+import { sleep, hex, findReport, matchesId, Unsupported } from '../common.js';
 
 export const CMD = { MATRIX: 0x03, LED: 0x04, MACRO: 0x05, COLOR_GROUP: 0x06, RGB_TAB: 0x0a, RESET: 0x11 };
 export const READ = 0x80;
@@ -171,10 +171,12 @@ export class G5KB {
 
   async get() {
     await sleep(20);
-    const r = toU8(await this.main.dev.receiveFeatureReport(this.main.reportId), REPORT.size - 1);
+    const dv = await this.main.dev.receiveFeatureReport(this.main.reportId);
+    let r = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
+    if (r[0] === REPORT.id) r = r.subarray(1);
     const full = new Uint8Array(REPORT.size);
     full[0] = REPORT.id;
-    full.set(r, 1);
+    full.set(r.subarray(0, REPORT.size - 1), 1);
     this.log('←', `${hex(full.slice(0, 24))} …`);
     return full;
   }
@@ -187,25 +189,38 @@ export class G5KB {
     if (!this.main) return this.sim[cmd | READ]?.slice() ?? new Uint8Array(size);
     const total = Math.ceil(size / CHUNK);
     const buf = new Uint8Array(size);
+    this.lastRaw = [];
     for (let i = 0; i < total; i++) {
       const n = Math.min(CHUNK, size - i * CHUNK);
       await this.set(header(cmd | READ, sub, total, i, n));
       const r = await this.get();
+      this.lastRaw.push(r);
       buf.set(r.slice(8, 8 + n), i * CHUNK);
     }
     return buf;
   }
 
+  async readSigned(cmd, size, at, what) {
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      const buf = await this.read(cmd, 0, size);
+      if (checkSignature(buf, at)) return buf;
+      const raw = this.lastRaw?.[0] ?? buf;
+      const found = raw.findIndex((b, i) => b === SIGNATURE[0] && raw[i + 1] === SIGNATURE[1]);
+      this.log('⚠', `${what}: no 5A A5 at ${at} (attempt ${attempt}/5${found >= 0 ? `, found at raw offset ${found}` : ''})`);
+      this.log('⚠', `${what} raw: ${hex(raw.slice(0, Math.min(raw.length, 8 + size)))}`);
+      await sleep(100);
+    }
+    throw new Error(`Unexpected ${what} from keyboard (no 5A A5 marker after 5 tries) — nothing was written; see the Log tab`);
+  }
+
   setLighting(cfg) {
     return this.exclusive(async () => {
-      const led = await this.read(CMD.LED, 0, LED_SIZE);
-      if (!checkSignature(led, 0x7e)) throw new Error('Unexpected LED block from keyboard (signature mismatch) — not writing');
+      const led = await this.readSigned(CMD.LED, LED_SIZE, 0x7e, 'LED block');
       const { block, slot } = patchLed(led, this.model.lightModes, cfg);
       await this.write(CMD.LED, 0, block);
       const caps = this.model.lightModes[slot].caps;
       if (caps & 0x20 && !cfg.colorful) {
-        const tab = await this.read(CMD.RGB_TAB, 0, RGB_TAB_SIZE);
-        if (!checkSignature(tab, 0x1fa)) throw new Error('Unexpected colour table (signature mismatch) — not writing');
+        const tab = await this.readSigned(CMD.RGB_TAB, RGB_TAB_SIZE, 0x1fa, 'colour table');
         await this.write(CMD.RGB_TAB, 0, patchRgbTab(tab, slot, [cfg.r, cfg.g, cfg.b]));
       }
     });
@@ -213,8 +228,7 @@ export class G5KB {
 
   setSettings({ sleep: sleepHw, debounce }) {
     return this.exclusive(async () => {
-      const led = await this.read(CMD.LED, 0, LED_SIZE);
-      if (!checkSignature(led, 0x7e)) throw new Error('Unexpected LED block from keyboard (signature mismatch) — not writing');
+      const led = await this.readSigned(CMD.LED, LED_SIZE, 0x7e, 'LED block');
       const out = Uint8Array.from(led);
       if (debounce != null) out[3] = debounce;
       if (sleepHw != null) out[0x18] = sleepHw;
