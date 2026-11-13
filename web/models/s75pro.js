@@ -39,5 +39,5 @@ export default {
     { key: 'sleep', label: 'Sleep after', type: 'select', options: [[0, 'Never'], [1, '1 min'], [2, '5 min'], [3, '30 min']], default: 0 },
     { key: 'response', label: 'Key response (debounce)', type: 'select', options: [[1, '1'], [2, '2'], [3, '3'], [4, '4'], [5, '5']], default: 1 },
   ],
-  screen: { width: 135, height: 240, headLength: 256, maxFrames: 141, chunk: 4096 },
+  screen: { width: 135, height: 240, headLength: 256, maxFrames: 141, chunk: 4096, maxDelayMs: 510 },
 };

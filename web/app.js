@@ -109,20 +109,27 @@ const dismissed = new Set();
 const warned = new Set();
 const devsOf = (k) => [k.main, k.screen, k.dongle].filter(Boolean).map((h) => h.dev);
 
-async function sync(preferId) {
+let syncing = Promise.resolve();
+const sync = (preferId) => (syncing = syncing.then(() => syncNow(preferId), () => syncNow(preferId)));
+
+async function syncNow(preferId) {
   const all = await navigator.hid.getDevices();
-  for (const [id, k] of connected) if (!devsOf(k).every((d) => all.includes(d))) connected.delete(id);
   for (const m of MODELS) {
-    if (connected.has(m.id) || (dismissed.has(m.id) && m.id !== preferId)) continue;
+    const old = connected.get(m.id);
+    const mine = all.filter((d) => matchesId(d, m.usb));
+    if (old && devsOf(old).every((d) => all.includes(d)) && mine.every((d) => old.seen.includes(d))) continue;
+    if (!old && dismissed.has(m.id) && m.id !== preferId) continue;
+    connected.delete(m.id);
     const k = await attachModel(m, all, { log, delay: state.delay }).catch((e) => { log('⚠', `${m.name}: ${e.message}`); return null; });
     if (!k) {
-      const seen = all.find((d) => matchesId(d, m.usb));
+      const seen = mine[0];
       if (seen && (m.id === preferId || !warned.has(m.id))) {
         warned.add(m.id);
         toast(`${m.name} found, but not its configuration interface. Click "Connect device" and also select the other "${seen.productName}" entries in the list.`, true);
       }
       continue;
     }
+    k.seen = mine;
     connected.set(m.id, k);
     dismissed.delete(m.id);
     log('ℹ', `connected ${m.name}: ${['main', 'screen', 'dongle'].filter((x) => k[x]).join(', ')}`);
@@ -193,14 +200,11 @@ function initConnection() {
   $('#connect').onclick = connect;
   $('#disconnect').onclick = disconnect;
   $('#device-select').onchange = (e) => activate(connected.get(e.target.value));
-  navigator.hid.addEventListener('disconnect', (e) => {
-    for (const [id, k] of connected) {
-      if (!devsOf(k).includes(e.device)) continue;
-      connected.delete(id);
-      toast(`${k.model.name} disconnected`, true);
-      if (kb === k) activate(connected.values().next().value);
-      else setStatus();
-    }
+  navigator.hid.addEventListener('disconnect', async (e) => {
+    const lost = [...connected.values()].filter((k) => devsOf(k).includes(e.device));
+    if (!lost.length) return;
+    await sync();
+    for (const k of lost) if (!connected.has(k.model.id)) toast(`${k.model.name} disconnected`, true);
   });
   navigator.hid.addEventListener('connect', (e) => sync(modelForDevice(e.device)?.id));
   sync(model.id).finally(setStatus);
@@ -625,19 +629,23 @@ async function decodeImage(file) {
   if ('ImageDecoder' in window && file.type === 'image/gif') {
     const dec = new ImageDecoder({ data: await file.arrayBuffer(), type: file.type });
     await dec.tracks.ready;
-    const count = Math.min(dec.tracks.selectedTrack.frameCount, model.screen.maxFrames * 4);
+    const total = dec.tracks.selectedTrack.frameCount;
+    const pre = Math.ceil(total / (model.screen.maxFrames * 4));
     const out = [];
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < total; i++) {
       const { image } = await dec.decode({ frameIndex: i });
-      const bmp = await createImageBitmap(image);
-      out.push({ img: bmp, delayMs: Math.round((image.duration ?? 100000) / 1000) || 100 });
+      const delayMs = Math.round((image.duration ?? 100000) / 1000) || 100;
+      if (i % pre === 0) out.push({ img: await createImageBitmap(image), delayMs });
+      else out[out.length - 1].delayMs += delayMs;
       image.close();
     }
     dec.close();
-    return out;
+    return Object.assign(out, { total, pre });
   }
-  return [{ img: await createImageBitmap(file), delayMs: 100 }];
+  return Object.assign([{ img: await createImageBitmap(file), delayMs: 100 }], { total: 1, pre: 1 });
 }
+
+const ordinal = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
 
 function renderFrames() {
   const { width: w, height: h } = model.screen;
@@ -651,11 +659,12 @@ function renderFrames() {
     if (i % step === 0) picked.push({ ...f });
     else picked[picked.length - 1].delayMs += f.delayMs;
   });
-  const dropped = Math.max(0, picked.length - max);
+  const maxDelay = model.screen.maxDelayMs;
+  const slow = picked.slice(0, max).filter((f) => f.delayMs > maxDelay).length;
   frames = picked.slice(0, max).map((f) => {
     fitDraw(ctx, f.img, w, h, fit);
     const data = ctx.getImageData(0, 0, w, h);
-    return { pixels: rgb565(data.data, w, h), delayMs: f.delayMs, preview: data };
+    return { pixels: rgb565(data.data, w, h), delayMs: Math.min(f.delayMs, maxDelay), preview: data };
   });
   const pctx = $('#sc-preview').getContext('2d');
   clearTimeout(previewTimer);
@@ -668,7 +677,15 @@ function renderFrames() {
   };
   tick();
   const kbytes = Math.round((model.screen.headLength + frames.length * w * h * 2) / 1024);
-  $('#sc-info').textContent = `${frames.length} frame${frames.length > 1 ? 's' : ''}${step > 1 ? ` (every ${step}${['', '', 'nd', 'rd'][step] ?? 'th'} of ${source.length})` : ''} · ${kbytes} KB to upload${dropped ? ` · ${dropped} frames over the limit were cut` : ''}`;
+  const every = step * source.pre;
+  const cut = picked.length > max ? source.total - max * every : 0;
+  const notes = [
+    `${frames.length} frame${frames.length > 1 ? 's' : ''}${every > 1 ? ` (every ${ordinal(every)} of ${source.total})` : ''}`,
+    `${kbytes} KB to upload`,
+    cut > 0 && `the last ${cut} frames are over the limit and were cut`,
+    slow && `${slow} frame${slow > 1 ? 's' : ''} capped at the ${maxDelay} ms the device allows, so it plays faster than the GIF`,
+  ];
+  $('#sc-info').textContent = notes.filter(Boolean).join(' · ');
   $('#sc-upload').disabled = false;
 }
 
