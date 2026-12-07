@@ -138,6 +138,7 @@ async function syncNow(preferId) {
 }
 
 function activate(k) {
+  const prev = kb;
   if (!k) {
     if (kb.mode !== 'sim') kb = simulator(model, { log, delay: state.delay });
   } else {
@@ -146,6 +147,48 @@ function activate(k) {
     if (k.model.id !== model.id) setModel(k.model);
   }
   setStatus();
+  $('#s-read').hidden = typeof kb.readMouseConfig !== 'function' || kb.mode === 'sim';
+  if (k && k !== prev && typeof k.readMouseConfig === 'function') {
+    syncMouseFromHardware(k);
+  }
+}
+
+async function syncMouseFromHardware(target, btn = null) {
+  const applyData = async () => {
+    const hw = await target.readMouseConfig(state.settings.profile ?? 0);
+    if (!hw || kb !== target) return hw;
+    if (hw.params) {
+      const p = hw.params;
+      state.light.mode = p.lightMode;
+      state.mouse.dpiIndex = p.dpiIndex;
+      p.dpi.forEach((v, i) => { if (v != null) state.mouse.dpi[i] = v; });
+      if (p.dpiColors) state.mouse.dpiColors = p.dpiColors;
+      state.settings.rate = p.rate;
+      state.settings.scrollReverse = p.scrollReverse;
+      state.settings.liftoff = p.liftoff;
+      state.settings.ripple = p.ripple;
+      state.settings.angleSnap = p.angleSnap;
+      state.settings.motionSync = p.motionSync;
+      state.settings.debounce = p.debounce;
+      if ([1, 3, 5, 10, 20, 30, 60].includes(p.sleep)) state.settings.sleep = p.sleep;
+      state.settings.esports = p.esports;
+    }
+    if (hw.buttons) state.mouse.buttons = hw.buttons;
+    save();
+    initModelUi();
+    return hw;
+  };
+  if (btn) {
+    const hw = await run(btn, 'Read from device', applyData);
+    if (!hw) toast(`${target.model.name}: no saved settings returned by device`, true);
+    return;
+  }
+  try {
+    const hw = await applyData();
+    if (hw) toast(`${target.model.name}: settings read from device`);
+  } catch (e) {
+    log('⚠', `readMouseConfig: ${e.message}`);
+  }
 }
 
 function renderDevices() {
@@ -852,6 +895,8 @@ function initSettings() {
   }
   $('#s-reset-keys').onclick = (e) => confirm('Reset all key assignments on the keyboard to factory defaults?') && run(e.target, 'Keymap reset', () => kb.resetKeys());
   $('#s-reset-all').onclick = (e) => confirm('Factory reset the keyboard? This clears lighting, keymaps and macros.') && run(e.target, 'Factory reset', () => kb.factoryReset());
+  $('#s-read').hidden = typeof kb.readMouseConfig !== 'function' || kb.mode === 'sim';
+  $('#s-read').onclick = (e) => syncMouseFromHardware(kb, e.target);
   $('#s-apply').onclick = (e) => run(e.target, 'Settings', () => (model.kind === 'mouse' ? kb.setMouseConfig(mouseConfig()) : kb.setSettings(S)));
   $('#s-delay').value = state.delay;
   $('#s-delay').onchange = (e) => { state.delay = Math.max(5, +e.target.value || 35); kb.delay = state.delay; save(); };
