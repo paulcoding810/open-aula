@@ -14,7 +14,7 @@ export default {
   image: { src: null, width: s75pro.image.width, height: s75pro.image.height },
   features: { ...s75pro.features, bar: false },
   barModes: [],
-  screen: { width: 128, height: 128, headLength: 256, maxFrames: 255, chunk: 4096 },
+  screen: { ...s75pro.screen, width: 128, height: 128, maxFrames: 255 },
 };
 
 export { F75_MAX_NAME };
