@@ -186,10 +186,12 @@ Reverse-engineered from `AULA SC620.exe` (MFC + YJXUI.dll, statically linked hid
 ## Commands
 | cmd | data | |
 |---|---|---|
-| `03` | – | firmware version (reply bytes 3–5 are ASCII digits) |
-| `09` | 11 × 4 bytes | button map (see below) |
+| `03` | – | firmware version (reply bytes 23–25 are ASCII digits) |
+| `08` | len 44 (`flag=A5`) | read button map (reply bytes 8..51 = 11 × 4 bytes) |
+| `09` | 11 × 4 bytes | write button map (see below) |
 | `0D` | 56-byte chunks with an offset | macro area, followed by `10` commit |
-| `0F` len 46 | parameter block | see below |
+| `0E` | len 46 (`flag=A5`) | read parameter block (reply bytes 8..53 = same layout as `0F`) |
+| `0F` len 46 | parameter block | write parameter block (see below) |
 | `21` len 3 | `00 00 mode` | light mode: 0 Wave, 1 Neon, 2 Cycling flash, 3 YOYO ball, 4 Single flash, 5 Breathing loop, 6 Off |
 | `22` len 3 | `00 00 stage+1 dpiLo dpiHi` | active DPI stage |
 | `23` len 3 | `00 00 rate` | polling rate: 1=125, 2=250, 3=500, 4=1000 Hz |

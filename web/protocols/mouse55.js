@@ -1,7 +1,7 @@
 import { sleep, hex, findReport, matchesId, ReportQueue, Unsupported } from '../common.js';
 
 export const CMD = {
-  VERSION: 0x03, BUTTONS: 0x09, MACRO: 0x0d, PARAMS: 0x0f, COMMIT: 0x10,
+  VERSION: 0x03, READ_BUTTONS: 0x08, BUTTONS: 0x09, MACRO: 0x0d, READ_PARAMS: 0x0e, PARAMS: 0x0f, COMMIT: 0x10,
   LIGHT: 0x21, DPI: 0x22, RATE: 0x23, BATTERY: 0x30,
 };
 export const FLAG = { WRITE: 0xa5, PARAM: 0xae };
@@ -60,6 +60,70 @@ export function buttonBlock(buttons) {
   const out = new Uint8Array(44);
   DEFAULT_BUTTONS.forEach((d, i) => out.set(encodeButton(buttons?.[i]) ?? d, i * 4));
   return out;
+}
+
+export function decodeButton(bytes, slot) {
+  const [b0, b1, b2, b3] = bytes;
+  if (b0 === 0xff && b1 === 0xff) return null;
+  const def = DEFAULT_BUTTONS[slot];
+  if (def && def[0] === b0 && def[1] === b1 && def[2] === b2 && def[3] === b3) return null;
+  if (b0 === 0 && b1 === 0 && b2 === 0 && b3 === 0) return { type: 'disable' };
+  if (b0 === 0x20) {
+    if (b1 === 0x01 && b2 === 0x02) return { type: 'mouse', id: 4 };
+    const id = { 0x01: 1, 0x02: 3, 0x04: 2, 0x08: 7, 0x10: 8 }[b1];
+    return id ? { type: 'mouse', id } : null;
+  }
+  if (b0 === 0x21) {
+    if (b1 === 0x55) return { type: 'dpiLoop' };
+    if (b1 === 0x38 && b2 === 0x01) return { type: 'mouse', id: 5 };
+    if (b1 === 0x38 && b2 === 0xff) return { type: 'mouse', id: 6 };
+    return null;
+  }
+  if (b0 === 0x10) {
+    if (b2 === 0 && b1 !== 0) {
+      const bit = Math.clz32(b1 & -b1) ^ 31;
+      return { type: 'key', mods: b1 & ~(1 << bit), code: 0xe0 + bit };
+    }
+    return { type: 'key', mods: b1, code: b2 };
+  }
+  if (b0 === 0x30) return { type: 'media', usage: b1 | (b2 << 8) };
+  if (b0 === 0x70) {
+    const mode = b3 === 2 ? 1 : b3 === 3 ? 2 : 0;
+    return { type: 'macro', index: b1, mode, loops: mode === 0 ? Math.max(1, b2) : 1 };
+  }
+  return null;
+}
+
+export function parseParams(r) {
+  if (!r || r[0] !== 0xaa || r[1] !== CMD.READ_PARAMS) return null;
+  if (!r[9] && !r[10] && !r[11]) return null;
+  if (r[13] === 0xff && r[14] === 0xff && r[15] === 0xff) return null;
+  const dpi = [];
+  for (let i = 0; i < 6; i++) {
+    const v = r[13 + i * 2] | (r[14 + i * 2] << 8);
+    dpi.push(v >= 50 && v <= 26000 ? v : null);
+  }
+  const colorBytes = r.slice(25, 43);
+  const hasColors = colorBytes.some((x) => x !== 0) && colorBytes.some((x) => x !== 0xff);
+  const dpiColors = hasColors
+    ? Array.from({ length: 6 }, (_, i) => [r[25 + i * 3], r[26 + i * 3], r[27 + i * 3]])
+    : null;
+  const sensor = r[50];
+  return {
+    lightMode: r[9] <= 6 ? r[9] : 0,
+    rate: r[10] >= 1 && r[10] <= 4 ? r[10] : 4,
+    dpiIndex: Math.max(0, Math.min(5, r[12] - 1)),
+    dpi,
+    dpiColors,
+    scrollReverse: r[48] ? 1 : 0,
+    liftoff: r[49] === 2 ? 2 : 1,
+    ripple: sensor & SENSOR.RIPPLE ? 1 : 0,
+    angleSnap: sensor & SENSOR.ANGLE_SNAP ? 1 : 0,
+    motionSync: sensor & SENSOR.MOTION_SYNC ? 1 : 0,
+    debounce: Math.max(0, Math.min(30, r[51])),
+    sleep: r[52],
+    esports: r[53] ? 1 : 0,
+  };
 }
 
 export function paramsBlock(m, profile = 0) {
@@ -199,6 +263,26 @@ export class Mouse55 {
 
   setMacros(macros) {
     return this.exclusive(() => this.writeMacros(macros));
+  }
+
+  readMouseConfig(profile = this.profile) {
+    return this.exclusive(async () => {
+      if (!this.link) return null;
+      this.profile = profile;
+      const pr = await this.send(CMD.READ_PARAMS, FLAG.WRITE, 46, []).catch(() => null);
+      const br = await this.send(CMD.READ_BUTTONS, FLAG.WRITE, 44, []).catch(() => null);
+      const params = parseParams(pr);
+      let buttons = null;
+      if (br && br[0] === 0xaa && br[1] === CMD.READ_BUTTONS) {
+        buttons = [];
+        for (let i = 0; i < DEFAULT_BUTTONS.length; i++) {
+          const decoded = decodeButton(br.slice(8 + i * 4, 12 + i * 4), i);
+          if (decoded) buttons[i] = decoded;
+        }
+      }
+      if (!params && !buttons) return null;
+      return { params, buttons };
+    });
   }
 
   battery() {
